@@ -1,0 +1,24 @@
+[Unit]
+Description=Jitsi Videobridge
+Documentation=https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-quickstart
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/jitsi/videobridge/jvb.conf
+
+[Service]
+Type=simple
+User=jvb
+Group=jitsi
+EnvironmentFile=-/etc/jitsi/videobridge/config
+ExecStart=/usr/share/jitsi-videobridge/jvb.sh
+Restart=on-failure
+SuccessExitStatus=143
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/jitsi-videobridge
+# UDP 10000 is unprivileged. CAP_NET_BIND_SERVICE is unused.
+
+[Install]
+WantedBy=multi-user.target

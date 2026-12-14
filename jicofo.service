@@ -1,0 +1,23 @@
+[Unit]
+Description=Jitsi Conference Focus
+Documentation=https://jitsi.github.io/handbook/docs/devops-guide/devops-guide-quickstart
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/jitsi/jicofo/jicofo.conf
+
+[Service]
+Type=simple
+User=jicofo
+Group=jitsi
+EnvironmentFile=-/etc/jitsi/jicofo/config
+ExecStart=/usr/share/jicofo/jicofo.sh
+Restart=on-failure
+SuccessExitStatus=143
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/jicofo
+
+[Install]
+WantedBy=multi-user.target

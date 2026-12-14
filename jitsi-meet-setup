@@ -1,0 +1,336 @@
+#!/bin/bash
+# Write a Jitsi Meet configuration and start the pieces that are installed.
+# This is not run from rpm scriptlets: the domain is a local choice.
+set -euo pipefail
+
+domain=""
+local_bridge=1
+bridge_only=0
+xmpp_host=""
+jvb_password=""
+do_turn=0
+
+usage() {
+	cat <<'EOF'
+Usage: jitsi-meet-setup [--domain NAME] [--no-local-bridge] [--turn]
+       jitsi-meet-setup --bridge-only --xmpp-host HOST --jvb-password PASS [--domain NAME]
+
+--domain NAME
+    XMPP and web domain. The default is the machine's FQDN.
+--no-local-bridge
+    Signaling host with the videobridge somewhere else.
+--bridge-only
+    This host runs only jitsi-videobridge. --xmpp-host is the Prosody host.
+--turn
+    Write /etc/coturn/turnserver.conf with the same secret Prosody uses.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--domain)
+		domain="${2:?--domain needs a value}"
+		shift 2
+		;;
+	--no-local-bridge)
+		local_bridge=0
+		shift
+		;;
+	--bridge-only)
+		bridge_only=1
+		local_bridge=0
+		shift
+		;;
+	--xmpp-host)
+		xmpp_host="${2:?--xmpp-host needs a value}"
+		shift 2
+		;;
+	--jvb-password)
+		jvb_password="${2:?--jvb-password needs a value}"
+		shift 2
+		;;
+	--turn)
+		do_turn=1
+		shift
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "Unknown argument: $1" >&2
+		usage >&2
+		exit 2
+		;;
+	esac
+done
+
+if [ -z "$domain" ]; then
+	domain=$(hostname -f)
+fi
+if ! printf '%s' "$domain" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; then
+	echo "Refusing domain '$domain'" >&2
+	exit 2
+fi
+if [ "$bridge_only" -eq 1 ] && { [ -z "$xmpp_host" ] || [ -z "$jvb_password" ]; }; then
+	echo "--bridge-only needs --xmpp-host and --jvb-password" >&2
+	exit 2
+fi
+
+secret_dir=/etc/jitsi/meet
+secret_file=$secret_dir/secrets
+install -d -m 0755 "$secret_dir"
+touch "$secret_file"
+chmod 0600 "$secret_file"
+
+get_secret() {
+	local key="$1"
+	local value
+	value=$(sed -n "s/^${key}=//p" "$secret_file" | head -n 1)
+	if [ -z "$value" ]; then
+		value=$(openssl rand -hex 24)
+		printf '%s=%s\n' "$key" "$value" >> "$secret_file"
+	fi
+	printf '%s' "$value"
+}
+
+focus_pass=$(get_secret JICOFO_AUTH_PASSWORD)
+if [ -n "$jvb_password" ]; then
+	jvb_pass=$jvb_password
+else
+	jvb_pass=$(get_secret JVB_AUTH_PASSWORD)
+fi
+turn_secret=$(get_secret TURN_SECRET)
+nickname=$(cat /proc/sys/kernel/random/uuid)
+
+write_cert() {
+	local crt="$1" key="$2" group="$3"
+	if [ -s "$crt" ] && [ -s "$key" ]; then
+		return 0
+	fi
+	install -d -m 0755 "$(dirname "$crt")"
+	openssl req -new -x509 -newkey rsa:2048 -nodes \
+		-keyout "$key" -out "$crt" \
+		-days 825 -sha256 -utf8 \
+		-subj "/CN=$domain" \
+		-addext "subjectAltName=DNS:$domain"
+	chown root:"$group" "$key" "$crt"
+	chmod 0640 "$key"
+	chmod 0644 "$crt"
+}
+
+enable_restart() {
+	local unit="$1"
+	if [ ! -e "/usr/lib/systemd/system/$unit" ] && [ ! -e "/lib/systemd/system/$unit" ]; then
+		return 0
+	fi
+	systemctl enable "$unit"
+	systemctl restart "$unit"
+}
+
+if [ "$bridge_only" -eq 0 ]; then
+	if [ ! -x /usr/bin/prosodyctl ]; then
+		echo "prosodyctl is missing. Install jitsi-meet-prosody." >&2
+		exit 1
+	fi
+	prosody_cfg=/etc/prosody/prosody.cfg.lua
+	if [ ! -f "$prosody_cfg" ]; then
+		echo "Missing $prosody_cfg" >&2
+		exit 1
+	fi
+	if ! grep -q 'conf.d/\*\.cfg.lua' "$prosody_cfg"; then
+		# Insert before the first host so the included globals stay global.
+		sed -i '/^VirtualHost /i Include "conf.d/*.cfg.lua"' "$prosody_cfg"
+	fi
+	install -d -m 0755 /etc/prosody/conf.d /etc/prosody/certs
+	template=/usr/share/jitsi-meet/prosody.cfg.lua-jvb.example
+	sed \
+		-e "s/jitmeet\\.example\\.com/$domain/g" \
+		-e 's/focusUser/focus/g' \
+		-e "s/__turnSecret__/$turn_secret/" \
+		"$template" > /etc/prosody/conf.d/jitsi.cfg.lua
+	chmod 0644 /etc/prosody/conf.d/jitsi.cfg.lua
+	if [ -x /usr/bin/systemd-sysusers ]; then
+		systemd-sysusers /usr/lib/sysusers.d/prosody.conf || true
+	fi
+	write_cert "/etc/prosody/certs/$domain.crt" "/etc/prosody/certs/$domain.key" prosody
+	enable_restart prosody.service
+	# register refuses an existing account. Replace it so the password matches.
+	prosodyctl deluser "focus@auth.$domain" || true
+	prosodyctl register focus "auth.$domain" "$focus_pass"
+	if [ "$local_bridge" -eq 1 ]; then
+		prosodyctl deluser "jvb@auth.$domain" || true
+		prosodyctl register jvb "auth.$domain" "$jvb_pass"
+	fi
+
+	web_template=/usr/share/jitsi-meet/config.js.example
+	if [ -f "$web_template" ]; then
+		sed "s/jitsi-meet\\.example\\.com/$domain/g" "$web_template" \
+			> "$secret_dir/$domain-config.js"
+		chmod 0644 "$secret_dir/$domain-config.js"
+	fi
+
+	nginx_template=/usr/share/jitsi-meet/jitsi-meet.example
+	if [ -f "$nginx_template" ]; then
+		install -d -m 0755 /etc/jitsi/meet/jaas /etc/nginx/sites-available /etc/nginx/sites-enabled
+		nginx_group=nginx
+		getent group nginx >/dev/null || nginx_group=root
+		write_cert "$secret_dir/$domain.crt" "$secret_dir/$domain.key" "$nginx_group"
+		awk '
+			/listen .* ssl http2;/ {
+				sub(/ http2;/, ";")
+				print
+				if (!http2) {
+					print "    http2 on;"
+					http2 = 1
+				}
+				next
+			}
+			{ print }
+		' "$nginx_template" \
+			| sed "s/jitsi-meet\\.example\\.com/$domain/g" \
+			> /etc/nginx/sites-available/jitsi-meet.conf
+		ln -sfn ../sites-available/jitsi-meet.conf /etc/nginx/sites-enabled/jitsi-meet.conf
+		if command -v nginx >/dev/null; then
+			nginx -t
+			systemctl try-reload-or-restart nginx.service || true
+		fi
+	fi
+
+	if [ -d /usr/share/jicofo ]; then
+		install -d -m 0750 -o root -g jitsi /etc/jitsi/jicofo
+		cat > /etc/jitsi/jicofo/jicofo.conf << EOF
+jicofo {
+  xmpp {
+    trusted-domains = [ "recorder.$domain" ]
+    client {
+      enabled = true
+      hostname = "localhost"
+      port = 5222
+      domain = "auth.$domain"
+      xmpp-domain = "$domain"
+      username = "focus"
+      password = "$focus_pass"
+      conference-muc-jid = "conference.$domain"
+      client-proxy = "focus.$domain"
+      disable-certificate-verification = true
+      use-tls = true
+    }
+  }
+  bridge {
+    brewery-jid = "jvbbrewery@internal.auth.$domain"
+    xmpp-connection-name = Client
+  }
+}
+EOF
+		chown root:jitsi /etc/jitsi/jicofo/jicofo.conf
+		chmod 0640 /etc/jitsi/jicofo/jicofo.conf
+		printf 'JICOFO_MAX_MEMORY=3072m\n' > /etc/jitsi/jicofo/config
+		chmod 0644 /etc/jitsi/jicofo/config
+		enable_restart jicofo.service
+	fi
+fi
+
+if [ "$local_bridge" -eq 1 ] || [ "$bridge_only" -eq 1 ]; then
+	if [ ! -x /usr/share/jitsi-videobridge/jvb.sh ]; then
+		echo "jitsi-videobridge is not installed." >&2
+		exit 1
+	fi
+	if [ "$bridge_only" -eq 1 ]; then
+		xmpp_hostname=$xmpp_host
+	else
+		xmpp_hostname=localhost
+	fi
+	install -d -m 0750 -o root -g jitsi /etc/jitsi/videobridge
+	cat > /etc/jitsi/videobridge/jvb.conf << EOF
+videobridge {
+  apis {
+    xmpp-client {
+      configs {
+        shard {
+          hostname = "$xmpp_hostname"
+          domain = "auth.$domain"
+          username = "jvb"
+          password = "$jvb_pass"
+          muc_jids = "jvbbrewery@internal.auth.$domain"
+          muc_nickname = "$nickname"
+          disable_certificate_verification = true
+        }
+      }
+    }
+  }
+  stats {
+    enabled = true
+    transports = [
+      { type = "muc" }
+    ]
+  }
+  ice {
+    udp {
+      port = 10000
+    }
+  }
+}
+ice4j {
+  harvest {
+    mapping {
+      stun {
+        addresses = [ "meet-jit-si-turnrelay.jitsi.net:443" ]
+      }
+    }
+  }
+}
+EOF
+	chown root:jitsi /etc/jitsi/videobridge/jvb.conf
+	chmod 0640 /etc/jitsi/videobridge/jvb.conf
+	cat > /etc/jitsi/videobridge/config << EOF
+VIDEOBRIDGE_MAX_MEMORY=3072m
+JAVA_SYS_PROPS="-Dconfig.file=/etc/jitsi/videobridge/jvb.conf -Dnet.java.sip.communicator.SC_HOME_DIR_LOCATION=/etc/jitsi -Dnet.java.sip.communicator.SC_HOME_DIR_NAME=videobridge"
+EOF
+	chmod 0644 /etc/jitsi/videobridge/config
+	enable_restart jitsi-videobridge.service
+fi
+
+if [ "$do_turn" -eq 1 ]; then
+	if [ ! -x /usr/bin/turnserver ]; then
+		echo "coturn is not installed." >&2
+		exit 1
+	fi
+	install -d -m 0755 /etc/coturn
+	cat > /etc/coturn/turnserver.conf << EOF
+listening-port=3478
+tls-listening-port=5349
+fingerprint
+use-auth-secret
+static-auth-secret=$turn_secret
+realm=$domain
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.0.0.0-192.0.0.255
+denied-peer-ip=192.0.2.0-192.0.2.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=198.18.0.0-198.19.255.255
+denied-peer-ip=198.51.100.0-198.51.100.255
+denied-peer-ip=203.0.113.0-203.0.113.255
+denied-peer-ip=240.0.0.0-255.255.255.255
+EOF
+	chmod 0640 /etc/coturn/turnserver.conf
+	chown root:turnserver /etc/coturn/turnserver.conf || chmod 0644 /etc/coturn/turnserver.conf
+	enable_restart coturn.service
+fi
+
+echo "Jitsi Meet configured for $domain."
+if [ "$bridge_only" -eq 1 ]; then
+	echo "Bridge XMPP host is $xmpp_hostname. UDP 10000 must reach this machine."
+else
+	echo "Open https://$domain/ once the certificate is one you trust."
+	if [ "$local_bridge" -eq 0 ]; then
+		echo "On each remote bridge run:"
+		echo "  jitsi-meet-setup --bridge-only --domain $domain --xmpp-host $(hostname -f) --jvb-password '$jvb_pass'"
+	fi
+fi
