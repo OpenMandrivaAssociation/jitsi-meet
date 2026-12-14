@@ -6,9 +6,6 @@
 # has no network. The Maven repository is vendored for the same reason,
 # including the *.MBI lifecycle plugins from the Maven 3.10.3 toolchain.
 # Jibri and Jigasi are the separate jibri and jigasi packages.
-#
-# Published to extra. Prosody, lua-sec, lua-socket and lua-expat are in
-# extra, and a build saved to main cannot see that repository.
 
 %global jvbver 2.0.11509
 
