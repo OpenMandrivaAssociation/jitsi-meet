@@ -6,6 +6,9 @@
 # has no network. The Maven repository is vendored for the same reason,
 # including the *.MBI lifecycle plugins from the Maven 3.10.3 toolchain.
 # Jibri and Jigasi are the separate jibri and jigasi packages.
+#
+# Published to extra. Prosody, lua-sec, lua-socket and lua-expat are in
+# extra, and a build saved to main cannot see that repository.
 
 %global jvbver 2.0.11509
 
@@ -26,6 +29,11 @@ Source6:	jitsi-videobridge.service
 Source7:	jicofo.service
 Source8:	jvb-sysctl.conf
 BuildArch:	noarch
+# Jars under /usr/share/jicofo and /usr/share/jitsi-videobridge are a
+# private classpath. module-info in those jars asks for jmod() names
+# nothing provides, and these programs are not launched as modules.
+%global __requires_exclude ^jmod\\(
+%global __provides_exclude ^jmod\\(
 BuildRequires:	jdk-current
 BuildRequires:	maven
 BuildRequires:	zstd
