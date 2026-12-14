@@ -1,11 +1,11 @@
-# Stable set tagged stable/jitsi-meet_11509.
+# Stable set tagged stable/jitsi-meet_11509 (current stable release).
 # jitsi-meet c5bf994, jitsi-videobridge f8efaa7, jicofo 6336123.
 #
 # The web bundle is built once (npm ci && npx patch-package && make) and
 # shipped here. npm optional dependencies are per-arch binaries and ABF
 # has no network. The Maven repository is vendored for the same reason,
-# including the *.MBI lifecycle plugins from /usr/share/maven/toolchain.
-# Jibri and Jigasi are not part of this package.
+# including the *.MBI lifecycle plugins from the Maven 3.10.3 toolchain.
+# Jibri and Jigasi are the separate jibri and jigasi packages.
 
 %global jvbver 2.0.11509
 
@@ -44,7 +44,7 @@ A signaling host that should not run media can skip jitsi-videobridge.
 A media host can install jitsi-videobridge alone. Run
 jitsi-meet-setup after installation; it is not started from rpm.
 
-Jibri (recording) and Jigasi (SIP) are not built here.
+Jibri (recording) and Jigasi (SIP) are packaged separately.
 
 %package common
 Summary:	Shared setup tool for Jitsi Meet

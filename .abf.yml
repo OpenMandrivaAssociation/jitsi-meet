@@ -1,0 +1,6 @@
+sources:
+  jitsi-meet-2.0.11509.tar.gz: 7fc131bfd059af70ec89035b3428b37954f56a30
+  jitsi-videobridge-2.0.11509.tar.gz: 7fc27cd0b6892b1fe986562761b4c7a1817d9a80
+  jicofo-2.0.11509.tar.gz: be84101a2904ff47e908946342ad7aa9c831722a
+  jitsi-meet-web-2.0.11509.tar.zst: 28bfcb70a7f64863c69bc001f938739c2ce93da4
+  jitsi-maven-repo-2.0.11509.tar.zst: 32d65f9816cfe07e7dae66bff14336786f5d52d6
